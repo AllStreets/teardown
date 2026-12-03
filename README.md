@@ -161,6 +161,14 @@ npm install
 npm run app
 ```
 
+Other commands you may want while working on it:
+
+```sh
+npm test             # unit tests for the server's pure logic (node:test via tsx)
+npm run typecheck    # TypeScript check of server, shared and web
+npm run build        # production build of the web app into dist/
+```
+
 That builds `Teardown.app` into `src-tauri/target/release/bundle/macos/`. Drag it to Applications. Because you built it yourself, macOS opens it without asking about the developer.
 
 ### Or run it in a browser
