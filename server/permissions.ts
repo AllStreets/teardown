@@ -58,10 +58,13 @@ interface Row {
 
 export const diagnostics: Record<string, string> = {};
 
+// The outside world this module talks to. Tests swap these for fakes.
+export const deps = { run, findApps, getQuick, lastUsed };
+
 // Ask sqlite3 directly first. If macOS blocks that helper but allows the engine itself, copy the
 // database (and its write-ahead log) somewhere private and read the copy instead.
 async function query(db: string) {
-  const direct = await run("/usr/bin/sqlite3", ["-readonly", "-json", db, SQL], 8_000);
+  const direct = await deps.run("/usr/bin/sqlite3", ["-readonly", "-json", db, SQL], 8_000);
   diagnostics[`${db} via sqlite3`] = direct.ok ? "ok" : direct.stderr.trim().split("\n")[0] || "failed";
   if (direct.ok) return direct;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "teardown-tcc-"));
@@ -72,7 +75,7 @@ async function query(db: string) {
       });
     }
     diagnostics[`${db} via engine copy`] = "ok";
-    return await run("/usr/bin/sqlite3", ["-readonly", "-json", path.join(dir, "TCC.db"), SQL], 8_000);
+    return await deps.run("/usr/bin/sqlite3", ["-readonly", "-json", path.join(dir, "TCC.db"), SQL], 8_000);
   } catch (e) {
     diagnostics[`${db} via engine copy`] = (e as Error).message;
     return direct;
@@ -82,8 +85,8 @@ async function query(db: string) {
 }
 
 export async function readGrants(): Promise<GrantsReport> {
-  const apps = await findApps();
-  const quick = await pool(apps, 4, (a) => getQuick(a.path).catch(() => undefined));
+  const apps = await deps.findApps();
+  const quick = await pool(apps, 4, (a) => deps.getQuick(a.path).catch(() => undefined));
   const byId = new Map<string, { name: string; path: string; bundleId?: string }>();
   quick.forEach((q, i) => q?.bundleId && byId.set(q.bundleId, { name: q.name, path: apps[i].path, bundleId: q.bundleId }));
   const byPath = (client: string) => {
@@ -131,7 +134,7 @@ export async function readGrants(): Promise<GrantsReport> {
   const used = new Map<string, number | undefined>();
   await pool([...new Set(grants.map((g) => g.app!.path))], 4, async (p) => {
     const id = [...byId.values()].find((a) => a.path === p)?.bundleId;
-    used.set(p, await lastUsed(p, id, path.basename(p, ".app")));
+    used.set(p, await deps.lastUsed(p, id, path.basename(p, ".app")));
   });
   for (const g of grants) g.lastUsed = used.get(g.app!.path);
   grants.sort((a, b) => a.label.localeCompare(b.label) || a.app!.name.localeCompare(b.app!.name));
@@ -146,7 +149,7 @@ export async function revoke(service: string, client: string) {
   if (report.readable && !grant) throw new Error("That permission isn't granted.");
   const bundleId = client;
   if (!/^[A-Za-z0-9.-]+$/.test(bundleId)) throw new Error("Only apps with a bundle identifier can be reset.");
-  const r = await run("tccutil", ["reset", service, bundleId], 10_000);
+  const r = await deps.run("tccutil", ["reset", service, bundleId], 10_000);
   if (!r.ok) throw new Error(r.stderr.trim() || "tccutil couldn't reset it.");
   const after = await readGrants();
   const still = after.readable && after.grants.some((g) => g.service === service && g.client === client && g.allowed);
