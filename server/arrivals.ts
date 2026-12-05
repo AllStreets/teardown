@@ -14,13 +14,17 @@ const PLACES = ["/Applications", path.join(HOME, "Applications"), path.join(HOME
 
 // macOS tags downloaded apps with com.apple.quarantine. Flag 0x40 is set once you open the app,
 // so a tag without it means the app has arrived but never run.
-async function quarantine(app: string) {
-  const r = await run("xattr", ["-p", "com.apple.quarantine", app], 3_000);
-  if (!r.ok) return undefined;
-  const [flags, stamp, agent] = r.stdout.trim().split(";");
+export function parseQuarantine(output: string) {
+  const [flags, stamp, agent] = output.trim().split(";");
   const f = parseInt(flags, 16);
   if (!Number.isFinite(f)) return undefined;
   return { opened: (f & 0x40) !== 0, at: parseInt(stamp, 16) * 1000 || undefined, agent: agent || undefined };
+}
+
+async function quarantine(app: string) {
+  const r = await run("xattr", ["-p", "com.apple.quarantine", app], 3_000);
+  if (!r.ok) return undefined;
+  return parseQuarantine(r.stdout);
 }
 
 async function whereFrom(app: string): Promise<string[] | undefined> {
