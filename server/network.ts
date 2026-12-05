@@ -6,7 +6,7 @@ import { PORT } from "./paths.js";
 import { run } from "./run.js";
 import { getSettings } from "./store.js";
 
-interface Socket {
+export interface Socket {
   pid: number;
   command: string;
   protocol: string;
@@ -164,10 +164,15 @@ export async function liveConnections(): Promise<LiveSnapshot> {
 
 // Teardown audits itself with the same engine it uses on every other app.
 export async function selfConnections(): Promise<SelfConnections> {
-  const socks = (await sockets()).filter((s) => s.pid === process.pid);
+  return buildSelfReport(await sockets(), process.pid);
+}
+
+// Computed purely from the given socket list: any non-local connection owned by pid is outbound.
+export function buildSelfReport(all: Socket[], pid: number): SelfConnections {
+  const socks = all.filter((s) => s.pid === pid);
   const { connections, listening } = toConnections(socks);
   return {
-    pid: process.pid,
+    pid,
     port: PORT,
     outbound: connections.map((c) => ({ ...c })),
     listening,
