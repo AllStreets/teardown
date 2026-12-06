@@ -11,7 +11,7 @@ import { parsePlistXml, readPlist, run } from "./run.js";
 
 // ---------- bundle basics ----------
 
-interface Basics {
+export interface Basics {
   app: string;
   contents: string;
   name: string;
@@ -89,7 +89,7 @@ async function basics(app: string): Promise<Basics> {
 
 // ---------- stack detection ----------
 
-interface StackResult {
+export interface StackResult {
   stack: Stack;
   detections: Detection[];
   languages: Detection[];
@@ -105,7 +105,7 @@ async function findChromiumFramework(contents: string, frameworks: string[]) {
   return undefined;
 }
 
-async function detectStack(b: Basics): Promise<StackResult> {
+export async function detectStack(b: Basics): Promise<StackResult> {
   const c = b.contents;
   const fw = (re: RegExp) => b.frameworks.find((f) => re.test(f));
   const link = (re: RegExp) => b.links.find((l) => re.test(l));
@@ -205,9 +205,8 @@ async function entitlementsOf(app: string): Promise<Record<string, unknown>> {
   return parsePlistXml(r.stdout) ?? {};
 }
 
-async function signingOf(app: string, deep: boolean): Promise<Signing> {
-  const r = await run("codesign", ["-dv", "--verbose=4", app], 8_000);
-  const out = r.stderr;
+// Parses the text `codesign -dv --verbose=4` prints on stderr.
+export function parseSigning(out: string): Signing {
   const signed = !/not signed at all/.test(out) && /Identifier=/.test(out);
   const authority = out.match(/^Authority=(.+)$/m)?.[1];
   const signing: Signing = {
@@ -218,6 +217,13 @@ async function signingOf(app: string, deep: boolean): Promise<Signing> {
     hardenedRuntime: /flags=0x[0-9a-f]+\([^)]*runtime/.test(out),
     timestamp: out.match(/^Timestamp=(.+)$/m)?.[1],
   };
+  return signing;
+}
+
+async function signingOf(app: string, deep: boolean): Promise<Signing> {
+  const r = await run("codesign", ["-dv", "--verbose=4", app], 8_000);
+  const signing = parseSigning(r.stderr);
+  const signed = signing.signed;
   if (deep && signed) {
     const g = await run("spctl", ["-a", "-vv", "-t", "exec", app], 10_000);
     const source = g.stderr.match(/source=(.+)/)?.[1];
@@ -509,6 +515,14 @@ const rank = (label: string) => {
   return i < 0 ? 99 : i;
 };
 
+// Turns the *UsageDescription keys of an Info.plist into privacy-prompt entries.
+export function parsePermissions(info: Record<string, unknown>): Permission[] {
+  return Object.entries(info)
+    .filter(([k, v]) => k.endsWith("UsageDescription") && typeof v === "string")
+    .map(([k, v]) => ({ key: k, label: PRIVACY_LABELS[k] ?? k.replace(/^NS|UsageDescription$/g, "").replace(/([a-z])([A-Z])/g, "$1 $2"), reason: v as string }))
+    .sort((a, b2) => rank(a.label) - rank(b2.label));
+}
+
 function joinList(items: string[], max = 5) {
   const shown = items.slice(0, max);
   const more = items.length - shown.length;
@@ -589,10 +603,7 @@ export async function fullReport(app: string): Promise<Report> {
   }
 
   // Permissions and entitlements.
-  const permissions: Permission[] = Object.entries(b.info)
-    .filter(([k, v]) => k.endsWith("UsageDescription") && typeof v === "string")
-    .map(([k, v]) => ({ key: k, label: PRIVACY_LABELS[k] ?? k.replace(/^NS|UsageDescription$/g, "").replace(/([a-z])([A-Z])/g, "$1 $2"), reason: v as string }))
-    .sort((a, b2) => rank(a.label) - rank(b2.label));
+  const permissions = parsePermissions(b.info);
 
   const entitlements: Entitlement[] = Object.entries(ents)
     .map(([key, v]) => ({
