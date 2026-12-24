@@ -9,6 +9,9 @@ const TRACE = ["#7FD3FF", "#4F7CFF", "#58E1C1", "#C08BFF", "#FF8FD1", "#8EA2FF",
 
 const PORTS: Record<number, string> = { 443: "HTTPS", 80: "HTTP", 5228: "Google push", 5223: "Apple push", 993: "Mail", 3478: "Calls", 19302: "Calls" };
 
+/** How often the page asks again; the README and lede promise "every few seconds". */
+export const LIVE_POLL_MS = 4_000;
+
 export function Live({ onOpen }: { onOpen: (path: string) => void }) {
   const [snap, setSnap] = useState<LiveSnapshot | null>(null);
   const [paused, setPaused] = useState(false);
@@ -18,7 +21,7 @@ export function Live({ onOpen }: { onOpen: (path: string) => void }) {
     let alive = true;
     const load = () => api.live().then((s) => alive && setSnap(s)).catch(() => {});
     load();
-    const t = setInterval(load, 4_000);
+    const t = setInterval(load, LIVE_POLL_MS);
     return () => {
       alive = false;
       clearInterval(t);
