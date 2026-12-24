@@ -4,8 +4,8 @@ import path from "node:path";
 import type { StorageInfo } from "../shared/types.js";
 import { cacheKey, findApps, getFull, getQuick, stamp, validApp } from "./apps.js";
 import { layout } from "./analyze.js";
-import { cleanupLog, scanCleanup, trash } from "./cleanup.js";
-import { checkNow, observe, readChanges, snapshotsFor, startWatching, watchStatus } from "./history.js";
+import { cachedScan, cleanupLog, trash } from "./cleanup.js";
+import { checkNow, observe, readChanges, snapshotsFor, startWatching, visibleChanges, watchStatus } from "./history.js";
 import { liveConnections, selfConnections } from "./network.js";
 import { arrivals, openArrival, trashArrival, watchArrivals } from "./arrivals.js";
 import { noticesSince } from "./notices.js";
@@ -83,8 +83,7 @@ app.get("/api/history", wrap(async (req, res) => {
 }));
 
 app.get("/api/changes", wrap(async (_req, res) => {
-  const hidden = new Set((await getSettings()).hiddenApps);
-  res.json({ events: (await readChanges()).filter((e) => !hidden.has(e.path)), status: watchStatus() });
+  res.json({ events: await visibleChanges(), status: watchStatus() });
 }));
 
 app.post("/api/changes/check", wrap(async (_req, res) => {
@@ -96,22 +95,13 @@ app.get("/api/live", wrap(async (_req, res) => {
   res.json(await liveConnections());
 }));
 
-let lastScan: { at: number; data: Awaited<ReturnType<typeof scanCleanup>> } | undefined;
 app.get("/api/cleanup", wrap(async (req, res) => {
-  if (!lastScan || req.query.fresh === "1" || Date.now() - lastScan.at > 10 * 60_000) {
-    lastScan = { at: Date.now(), data: await scanCleanup() };
-  }
-  res.json(lastScan.data);
+  res.json(await cachedScan(req.query.fresh === "1"));
 }));
 
 app.post("/api/cleanup/trash", wrap(async (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x: unknown) => typeof x === "string") : [];
-  const results = await trash(ids);
-  if (lastScan) {
-    const moved = new Set(results.filter((r) => r.ok).map((r) => r.id));
-    lastScan.data = { ...lastScan.data, items: lastScan.data.items.filter((i) => !moved.has(i.id)) };
-  }
-  res.json(results);
+  res.json(await trash(ids));
 }));
 
 app.get("/api/cleanup/log", wrap(async (_req, res) => {
@@ -197,7 +187,7 @@ app.get("/api/notifications", wrap(async (req, res) => {
 }));
 
 app.get("/api/change", wrap(async (req, res) => {
-  const ev = (await readChanges()).find((e) => e.id === req.query.id);
+  const ev = (await visibleChanges()).find((e) => e.id === req.query.id);
   if (!ev) return res.status(404).json({ error: "That change isn't recorded." });
   const snaps = await snapshotsFor(ev.path);
   const i = snaps.findIndex((x) => x.takenAt === ev.detectedAt);
@@ -217,7 +207,7 @@ app.post("/api/rollback", wrap(async (req, res) => {
 }));
 
 app.get("/api/arrivals", wrap(async (_req, res) => {
-  res.json(arrivals());
+  res.json(await arrivals());
 }));
 app.post("/api/arrivals/open", wrap(async (req, res) => {
   await openArrival(req.body?.path);
