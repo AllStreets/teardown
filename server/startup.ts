@@ -16,8 +16,12 @@ const PLACES: [string, StartupItem["scope"]][] = [
 const SELF_LABEL = "com.allstreets.teardown.launcher";
 const domain = (scope: StartupItem["scope"]) => (scope === "system-daemon" ? "system" : `gui/${UID}`);
 
-async function disabledSet(dom: string) {
-  const r = await run("launchctl", ["print-disabled", dom], 5_000);
+// What listing and toggling read from and run on this Mac. Tests pass their own.
+const system = { run, readPlist, findApps, getQuick, places: PLACES };
+export type StartupDeps = typeof system;
+
+async function disabledSet(dom: string, deps: StartupDeps) {
+  const r = await deps.run("launchctl", ["print-disabled", dom], 5_000);
   const s = new Set<string>();
   for (const m of r.stdout.matchAll(/"([^"]+)"\s*=>\s*(true|disabled)/g)) s.add(m[1]);
   return s;
@@ -25,9 +29,9 @@ async function disabledSet(dom: string) {
 
 let lastList: StartupItem[] = [];
 
-export async function listStartup(): Promise<StartupItem[]> {
-  const apps = await findApps();
-  const quick = await pool(apps, 4, (a) => getQuick(a.path).catch(() => undefined));
+export async function listStartup(deps: StartupDeps = system): Promise<StartupItem[]> {
+  const apps = await deps.findApps();
+  const quick = await pool(apps, 4, (a) => deps.getQuick(a.path).catch(() => undefined));
   const vendors = new Map<string, { name: string; path: string }[]>();
   quick.forEach((q, i) => {
     if (!q?.bundleId) return;
@@ -41,21 +45,21 @@ export async function listStartup(): Promise<StartupItem[]> {
     const named = list.find((a) => parts.slice(2).some((p) => p.length > 2 && a.name.toLowerCase().replace(/\s+/g, "").includes(p.replace(/[^a-z0-9]/g, ""))));
     return named ?? (list.length === 1 ? list[0] : undefined);
   };
-  const [userOff, sysOff] = await Promise.all([disabledSet(`gui/${UID}`), disabledSet("system")]);
+  const [userOff, sysOff] = await Promise.all([disabledSet(`gui/${UID}`, deps), disabledSet("system", deps)]);
 
   const items: StartupItem[] = [];
-  for (const [dir, scope] of PLACES) {
+  for (const [dir, scope] of deps.places) {
     for (const f of await fs.readdir(dir).catch(() => [] as string[])) {
       if (!f.endsWith(".plist")) continue;
       const plist = path.join(dir, f);
-      const p = await readPlist(plist);
+      const p = await deps.readPlist(plist);
       const label = String(p?.Label ?? f.replace(/\.plist$/, ""));
       if (label === SELF_LABEL) continue;
       const program = (p?.Program as string | undefined) ?? (p?.ProgramArguments as string[] | undefined)?.[0];
       const inApp = program?.indexOf(".app/") ?? -1;
       const appPath = program && inApp >= 0 ? program.slice(0, inApp + 4) : undefined;
       const app = (appPath && apps.find((a) => a.path === appPath)) || byVendor(label);
-      const loaded = (await run("launchctl", ["print", `${domain(scope)}/${label}`], 4_000)).ok;
+      const loaded = (await deps.run("launchctl", ["print", `${domain(scope)}/${label}`], 4_000)).ok;
       items.push({
         label,
         plist,
@@ -79,7 +83,7 @@ const sh = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 // Turning an item off unloads it and marks it disabled, so it stays off after a restart.
 // Turning it back on reverses both steps exactly. Nothing is deleted.
-export async function toggleStartup(plistPath: unknown, enable: boolean) {
+export async function toggleStartup(plistPath: unknown, enable: boolean, deps: StartupDeps = system) {
   const item = lastList.find((i) => i.plist === plistPath);
   if (!item) throw new Error("List startup items again first.");
   if (!/^[A-Za-z0-9._-]+$/.test(item.label)) throw new Error("Teardown won't touch an item with an unusual name.");
@@ -88,14 +92,14 @@ export async function toggleStartup(plistPath: unknown, enable: boolean) {
     ? [["enable", `${dom}/${item.label}`], ["bootstrap", dom, item.plist]]
     : [["bootout", dom, item.plist], ["disable", `${dom}/${item.label}`]];
   if (item.scope === "user") {
-    for (const c of cmds) await run("launchctl", c, 10_000);
+    for (const c of cmds) await deps.run("launchctl", c, 10_000);
   } else {
     // Machine-wide items belong to root, so macOS asks for your password.
     const script = cmds.map((c) => `/bin/launchctl ${c.map(sh).join(" ")}`).join("; ");
-    const r = await run("osascript", ["-e", `do shell script ${JSON.stringify(script + "; true")} with administrator privileges`], 120_000);
+    const r = await deps.run("osascript", ["-e", `do shell script ${JSON.stringify(script + "; true")} with administrator privileges`], 120_000);
     if (!r.ok) throw new Error(/cancel/i.test(r.stderr) ? "Cancelled." : r.stderr.trim() || "macOS refused.");
   }
-  return (await listStartup()).find((i) => i.plist === item.plist);
+  return (await listStartup(deps)).find((i) => i.plist === item.plist);
 }
 
 // Teardown itself: a user launch agent that opens the app hidden at login.
