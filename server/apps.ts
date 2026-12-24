@@ -6,7 +6,8 @@ import { fullReport, layout, quickReport } from "./analyze.js";
 import { REPORT_DIR } from "./paths.js";
 import { getSettings, readJson, writeJson } from "./store.js";
 
-const LOCATIONS: [string, AppEntry["location"]][] = [
+// Exported so tests can point it at a folder of fake apps.
+export const LOCATIONS: [string, AppEntry["location"]][] = [
   ["/Applications", "applications"],
   [path.join(os.homedir(), "Applications"), "user"],
   ["/System/Applications", "system"],

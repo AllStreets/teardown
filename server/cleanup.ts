@@ -145,7 +145,8 @@ export async function scanCleanup(): Promise<CleanupScan> {
     const p = path.join(agents, name);
     const plist = await readPlist(p);
     const program = (plist?.Program as string | undefined) ?? (plist?.ProgramArguments as string[] | undefined)?.[0];
-    if (program && path.isAbsolute(program) && !(await exists(program))) {
+    const inHidden = settings.hiddenApps.some((h) => program?.startsWith(h + "/"));
+    if (program && !inHidden && path.isAbsolute(program) && !(await exists(program))) {
       candidates.push({ id: idOf("broken-login-items", p), category: "broken-login-items", path: p, label: String(plist?.Label ?? name), detail: `Tries to start ${program}, which isn't there anymore.`, removable: true });
     }
   }
@@ -183,6 +184,17 @@ export async function scanCleanup(): Promise<CleanupScan> {
   items.sort((a, b) => b.bytes - a.bytes);
   offered = new Map(items.map((i) => [i.id, i]));
   return { items, scannedAt: Date.now(), ms: Date.now() - t0 };
+}
+
+// A scan is slow, so it is reused for ten minutes, unless the list of hidden apps has changed.
+let last: { at: number; hidden: string; data: CleanupScan } | undefined;
+
+export async function cachedScan(fresh = false): Promise<CleanupScan> {
+  const hidden = JSON.stringify((await getSettings()).hiddenApps);
+  if (!last || fresh || last.hidden !== hidden || Date.now() - last.at > 10 * 60_000) {
+    last = { at: Date.now(), hidden, data: await scanCleanup() };
+  }
+  return last.data;
 }
 
 // Last guard before anything moves: only paths this scan offered, inside places it scans.
@@ -232,6 +244,7 @@ export async function trash(ids: string[]): Promise<TrashResult[]> {
       try {
         await moveToTrash(item.path);
         offered.delete(id);
+        if (last) last.data = { ...last.data, items: last.data.items.filter((i) => i.id !== id) };
         results.push({ ...base, ok: true });
       } catch (e) {
         results.push({ ...base, ok: false, error: (e as Error).message });

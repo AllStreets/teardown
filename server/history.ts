@@ -157,6 +157,12 @@ async function saveSnapshot(fp: Fingerprint) {
 
 export const readChanges = () => readJson<ChangeEvent[]>(CHANGES_FILE, []);
 
+// What the Changes pages may show: a hidden app keeps its record, but it isn't listed.
+export async function visibleChanges() {
+  const hidden = new Set((await getSettings()).hiddenApps);
+  return (await readChanges()).filter((e) => !hidden.has(e.path));
+}
+
 async function recordChange(ev: ChangeEvent) {
   const all = await readChanges();
   all.unshift(ev);

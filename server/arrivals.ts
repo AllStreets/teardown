@@ -10,7 +10,8 @@ import { run } from "./run.js";
 import { getSettings, readJson, writeJson } from "./store.js";
 
 const HOME = os.homedir();
-const PLACES = ["/Applications", path.join(HOME, "Applications"), path.join(HOME, "Downloads")];
+// Exported so tests can point it at a folder of fake apps.
+export const PLACES = ["/Applications", path.join(HOME, "Applications"), path.join(HOME, "Downloads")];
 
 // macOS tags downloaded apps with com.apple.quarantine. Flag 0x40 is set once you open the app,
 // so a tag without it means the app has arrived but never run.
@@ -50,7 +51,11 @@ async function candidates(): Promise<string[]> {
 let current: Arrival[] = [];
 let scanning: Promise<Arrival[]> | undefined;
 
-export const arrivals = () => current;
+// Filtered on the way out too, so hiding an app takes effect before the next scan.
+export async function arrivals() {
+  const hidden = new Set((await getSettings()).hiddenApps);
+  return current.filter((a) => !hidden.has(a.path));
+}
 
 export function scanArrivals(): Promise<Arrival[]> {
   scanning ??= (async () => {
@@ -114,19 +119,19 @@ export function watchArrivals() {
   kick();
 }
 
-function arrival(p: unknown) {
-  return current.find((a) => a.path === p);
+async function arrival(p: unknown) {
+  return (await arrivals()).find((a) => a.path === p);
 }
 
 export async function openArrival(p: unknown) {
-  const a = arrival(p);
+  const a = await arrival(p);
   if (!a) throw new Error("That app isn't waiting to be opened.");
   await run("open", [a.path], 5_000);
   setTimeout(() => scanArrivals().catch(() => {}), 5_000);
 }
 
 export async function trashArrival(p: unknown) {
-  const a = arrival(p);
+  const a = await arrival(p);
   if (!a) throw new Error("That app isn't waiting to be opened.");
   await moveToTrash(a.path);
   current = current.filter((x) => x !== a);

@@ -5,10 +5,12 @@ import type { StartupItem } from "../shared/types.js";
 import { findApps, getQuick } from "./apps.js";
 import { APP_BUNDLE } from "./paths.js";
 import { pool, readPlist, run } from "./run.js";
+import { getSettings } from "./store.js";
 
 const HOME = os.homedir();
 const UID = process.getuid?.() ?? 501;
-const PLACES: [string, StartupItem["scope"]][] = [
+// Exported so tests can point it at a folder of fake login items.
+export const PLACES: [string, StartupItem["scope"]][] = [
   [path.join(HOME, "Library", "LaunchAgents"), "user"],
   ["/Library/LaunchAgents", "system-agent"],
   ["/Library/LaunchDaemons", "system-daemon"],
@@ -26,7 +28,9 @@ async function disabledSet(dom: string) {
 let lastList: StartupItem[] = [];
 
 export async function listStartup(): Promise<StartupItem[]> {
-  const apps = await findApps();
+  // Hidden apps are still needed to recognise their items, so those can be left out.
+  const apps = await findApps({ includeHidden: true });
+  const hidden = (await getSettings()).hiddenApps;
   const quick = await pool(apps, 4, (a) => getQuick(a.path).catch(() => undefined));
   const vendors = new Map<string, { name: string; path: string }[]>();
   quick.forEach((q, i) => {
@@ -55,6 +59,9 @@ export async function listStartup(): Promise<StartupItem[]> {
       const inApp = program?.indexOf(".app/") ?? -1;
       const appPath = program && inApp >= 0 ? program.slice(0, inApp + 4) : undefined;
       const app = (appPath && apps.find((a) => a.path === appPath)) || byVendor(label);
+      // An item can also reach an app through its arguments, as in "open -a Some.app".
+      const refs = [program, ...((p?.ProgramArguments as string[] | undefined) ?? [])];
+      if (hidden.some((h) => app?.path === h || refs.some((r) => r === h || r?.startsWith(h + "/")))) continue;
       const loaded = (await run("launchctl", ["print", `${domain(scope)}/${label}`], 4_000)).ok;
       items.push({
         label,
