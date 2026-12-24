@@ -12,6 +12,9 @@ const HOME = os.homedir();
 const LIB = path.join(HOME, "Library");
 const TRASH = path.join(HOME, ".Trash");
 
+// Everything that touches the machine, so tests can replace it.
+export const deps = { fs, run, readPlist, findApps, getQuick, getSettings, readJson, writeJson };
+
 // Folders where apps leave data named after their bundle identifier.
 const LEFTOVER_DIRS: { dir: string; label: string; strip?: RegExp }[] = [
   { dir: "Application Support", label: "app data" },
@@ -42,17 +45,17 @@ const vendor = (id: string) => id.toLowerCase().split(".").slice(0, 2).join(".")
 const idOf = (category: string, p: string) => createHash("sha1").update(`${category}:${p}`).digest("hex").slice(0, 16);
 
 async function du(p: string): Promise<number> {
-  const r = await run("du", ["-sk", p], 60_000);
+  const r = await deps.run("du", ["-sk", p], 60_000);
   const kb = parseInt(r.stdout, 10);
   return Number.isFinite(kb) ? kb * 1024 : 0;
 }
 
 async function exists(p: string) {
-  return fs.access(p).then(() => true, () => false);
+  return deps.fs.access(p).then(() => true, () => false);
 }
 
 export async function runningApps(): Promise<Set<string>> {
-  const r = await run("ps", ["-axww", "-o", "comm="], 5_000);
+  const r = await deps.run("ps", ["-axww", "-o", "comm="], 5_000);
   const s = new Set<string>();
   for (const line of r.stdout.split("\n")) {
     const i = line.indexOf(".app/");
@@ -64,7 +67,7 @@ export async function runningApps(): Promise<Set<string>> {
 // Spotlight's last-used date is often missing (migrated Macs, some installers), so fall back
 // to the newest write in the app's own data folders. No evidence at all means no verdict.
 export async function lastUsed(app: string, bundleId?: string, name?: string): Promise<number | undefined> {
-  const r = await run("mdls", ["-raw", "-name", "kMDItemLastUsedDate", app], 5_000);
+  const r = await deps.run("mdls", ["-raw", "-name", "kMDItemLastUsedDate", app], 5_000);
   const spotlight = Date.parse(r.stdout.trim().replace(" +0000", "Z").replace(" ", "T"));
   const places: string[] = [];
   if (bundleId) {
@@ -80,13 +83,13 @@ export async function lastUsed(app: string, bundleId?: string, name?: string): P
   if (name) places.push(path.join(LIB, "Application Support", name), path.join(LIB, "Caches", name));
   let newest = Number.isFinite(spotlight) ? spotlight : 0;
   for (const p of places) {
-    const st = await fs.stat(p).catch(() => undefined);
+    const st = await deps.fs.stat(p).catch(() => undefined);
     if (!st) continue;
     newest = Math.max(newest, st.mtimeMs);
     // A folder's own date only moves when entries are added, so look one level in.
     if (st.isDirectory()) {
-      for (const child of (await fs.readdir(p).catch(() => [] as string[])).slice(0, 200)) {
-        const cs = await fs.stat(path.join(p, child)).catch(() => undefined);
+      for (const child of (await deps.fs.readdir(p).catch(() => [] as string[])).slice(0, 200)) {
+        const cs = await deps.fs.stat(path.join(p, child)).catch(() => undefined);
         if (cs) newest = Math.max(newest, cs.mtimeMs);
       }
     }
@@ -98,10 +101,10 @@ let offered = new Map<string, CleanupItem>();
 
 export async function scanCleanup(): Promise<CleanupScan> {
   const t0 = Date.now();
-  const settings = await getSettings();
-  const apps = await findApps({ includeHidden: true });
+  const settings = await deps.getSettings();
+  const apps = await deps.findApps({ includeHidden: true });
   const hidden = new Set(settings.hiddenApps);
-  const quick = await pool(apps, 4, (a) => getQuick(a.path).catch(() => undefined));
+  const quick = await pool(apps, 4, (a) => deps.getQuick(a.path).catch(() => undefined));
   const hiddenNames = new Set(apps.map((a, i) => (hidden.has(a.path) ? quick[i]?.name : undefined)).filter(Boolean) as string[]);
   const installed = new Map<string, string>();
   for (const q of quick) if (q?.bundleId) installed.set(q.bundleId.toLowerCase(), q.name);
@@ -120,7 +123,7 @@ export async function scanCleanup(): Promise<CleanupScan> {
   // Leftovers: data for bundle identifiers no installed app (or its vendor) claims.
   for (const { dir, label, strip } of LEFTOVER_DIRS) {
     const base = path.join(LIB, dir);
-    for (const name of await fs.readdir(base).catch(() => [] as string[])) {
+    for (const name of await deps.fs.readdir(base).catch(() => [] as string[])) {
       const id = strip ? name.replace(strip, "") : name;
       if (!BUNDLE_ID.test(id) || id.toLowerCase().startsWith("com.apple.")) continue;
       const owner = ownerOf(id);
@@ -140,10 +143,10 @@ export async function scanCleanup(): Promise<CleanupScan> {
 
   // Login items that point at programs which no longer exist.
   const agents = path.join(LIB, "LaunchAgents");
-  for (const name of await fs.readdir(agents).catch(() => [] as string[])) {
+  for (const name of await deps.fs.readdir(agents).catch(() => [] as string[])) {
     if (!name.endsWith(".plist")) continue;
     const p = path.join(agents, name);
-    const plist = await readPlist(p);
+    const plist = await deps.readPlist(p);
     const program = (plist?.Program as string | undefined) ?? (plist?.ProgramArguments as string[] | undefined)?.[0];
     if (program && path.isAbsolute(program) && !(await exists(program))) {
       candidates.push({ id: idOf("broken-login-items", p), category: "broken-login-items", path: p, label: String(plist?.Label ?? name), detail: `Tries to start ${program}, which isn't there anymore.`, removable: true });
@@ -198,19 +201,19 @@ function safePath(p: string) {
 const appleString = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 export async function moveToTrash(p: string) {
-  await fs.mkdir(TRASH, { recursive: true });
+  await deps.fs.mkdir(TRASH, { recursive: true });
   let dest = path.join(TRASH, path.basename(p));
   if (await exists(dest)) {
     const ext = path.extname(p);
     dest = path.join(TRASH, `${path.basename(p, ext)} ${new Date().toISOString().replace(/[:.]/g, "-")}${ext}`);
   }
   try {
-    await fs.rename(p, dest);
+    await deps.fs.rename(p, dest);
   } catch (e) {
     // Root-owned apps and protected folders need Finder, which can ask for your password.
     const code = (e as NodeJS.ErrnoException).code;
     if (code !== "EPERM" && code !== "EACCES" && code !== "EXDEV") throw e;
-    const r = await run("osascript", ["-e", `tell application "Finder" to delete (POSIX file ${appleString(p)} as alias)`], 60_000);
+    const r = await deps.run("osascript", ["-e", `tell application "Finder" to delete (POSIX file ${appleString(p)} as alias)`], 60_000);
     if (!r.ok) throw new Error(r.stderr.trim() || "Finder couldn't move it");
   }
 }
@@ -238,10 +241,10 @@ export async function trash(ids: string[]): Promise<TrashResult[]> {
       }
     }
   }
-  const log = await readJson<{ at: number; results: TrashResult[] }[]>(CLEANUP_LOG, []);
+  const log = await deps.readJson<{ at: number; results: TrashResult[] }[]>(CLEANUP_LOG, []);
   log.unshift({ at: Date.now(), results });
-  await writeJson(CLEANUP_LOG, log.slice(0, 200));
+  await deps.writeJson(CLEANUP_LOG, log.slice(0, 200));
   return results;
 }
 
-export const cleanupLog = () => readJson<{ at: number; results: TrashResult[] }[]>(CLEANUP_LOG, []);
+export const cleanupLog = () => deps.readJson<{ at: number; results: TrashResult[] }[]>(CLEANUP_LOG, []);
